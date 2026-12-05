@@ -43,7 +43,7 @@ Actions fire on release. Holding a key for more than 0.7 s counts as a hold. Key
 
 The Model key shows the last model the deck asked for. Nothing can read the real model back.
 
-New starts the agent in the folder of the session the knob has ringed, else the session you are looking at, else your home directory. How it starts depends on the backend: `herdr`, `tmux`, `terminal`.
+New starts the agent in the folder of the session the knob has ringed, else the session you are looking at, else your home directory. How it starts depends on the backend: `herdr-app`, `herdr`, `tmux`, `terminal`.
 
 `src/keymap.js` also defines Plan, Project and Page actions that are not on the default grid. Edit the `GRID` array at the top of that file to rearrange. Adding an action is covered in [docs/EXTENDING.md](docs/EXTENDING.md).
 
@@ -58,7 +58,7 @@ New starts the agent in the folder of the session the knob has ringed, else the 
 | Dark with a grey outline | Idle |
 | Dashed outline | Empty slot |
 
-The slot shows the first two words of the session title. For hook-tracked sessions the title is your first prompt. For herdr it is the terminal title. A tmux pane with no hook data shows its folder name. The knob screen shows the full title of the picked session.
+The slot shows the first two words of the session title. For hook-tracked sessions the title is your first prompt. For herdr and herdr-app it is the terminal title. A tmux pane with no hook data shows its folder name. The knob screen shows the full title of the picked session.
 
 The dark band at the bottom of a slot shows context size in thousands of tokens and a bar. It is grey below `ctxWarn` (300k), orange from there, red from `ctxUrgent` (360k), and the bar is full at `ctxMax` (400k). Those defaults are tuned for Claude. Codex has a smaller window and there is no per-agent setting. With no transcript to read, the band shows the state name instead. During a Handoff run it shows the step.
 
@@ -66,19 +66,20 @@ Context size comes from the tail of the session transcript: `~/.claude/projects/
 
 ## Backends
 
-The backend decides where sessions come from and where keys go. `backend: "auto"` (the default) uses herdr if `herdr agent list` answers, else tmux if a server is running on the default socket, else terminal. The choice is logged at startup.
+The backend decides where sessions come from and where keys go. `backend: "auto"` (the default) uses herdr-app if `herdr-app ls` answers, else herdr if `herdr agent list` answers, else tmux if a server is running on the default socket, else terminal. The choice is logged at startup.
 
-| | herdr | tmux | terminal |
-|---|---|---|---|
-| Session list from | `herdr agent list` | Hook state files, plus panes running `claude` or `codex` | Hook state files |
-| Hook needed | No | Better with it (state, title, context) | Yes |
-| Tap slot focuses | Yes | Yes (switches the tmux client; does not raise the window) | tmux pane: yes. kitty, WezTerm: yes (untested). Others: X11 with xdotool, or VS Code via `code <cwd>`; never on GNOME Wayland |
-| Untargeted keys go to | herdr's focused agent | Active pane of the most recently used client | The window that has OS focus, through a typer (xdotool, ydotool, wtype) |
-| Handoff works | Yes | Yes | Only in tmux panes, kitty and WezTerm |
+| | herdr | herdr-app | tmux | terminal |
+|---|---|---|---|---|
+| Session list from | `herdr agent list` | `herdr-app ls` | Hook state files, plus panes running `claude` or `codex` | Hook state files |
+| Hook needed | No | No | Better with it (state, title, context) | Yes |
+| Tap slot focuses | Yes | Yes (switches space and tab) | Yes (switches the tmux client; does not raise the window) | tmux pane: yes. kitty, WezTerm: yes (untested). Others: X11 with xdotool, or VS Code via `code <cwd>`; never on GNOME Wayland |
+| Untargeted keys go to | herdr's focused agent | The agent the app has focused | Active pane of the most recently used client | The window that has OS focus, through a typer (xdotool, ydotool, wtype) |
+| Handoff works | Yes | Claude Code only | Yes | Only in tmux panes, kitty and WezTerm |
 
 Which to pick:
 
 - **herdr** if you already use it. Nothing to install in the agents.
+- **herdr-app** if you use the Herdr desktop app. Nothing to install in the agents.
 - **tmux** if you can run your agents inside it. This is the recommended route on Linux, and the only one that is dependable under Wayland.
 - **terminal** for everything else. On GNOME Wayland, plain terminals (GNOME Terminal, Ghostty, and so on) are status-only: the pad shows state but tap-to-focus does nothing, and untargeted keys fail unless `ydotoold` is running. Run the agent in tmux, or in kitty with remote control, or WezTerm.
 
@@ -120,7 +121,7 @@ Needs Node 20 or newer, and Linux. Steps 1-3 are about 5 minutes.
 
    Console is only offered while a host is sending heartbeats, so the deck has to be running. When you pick it, the pad blanks its own screen. The deck waits 1 s, then redraws everything. The app also sends the vendor's `MOD` command at startup, but the unit tested here ignores it, so do not rely on it. Details in [Troubleshooting](#troubleshooting).
 
-5. Register the hook (every backend except herdr). It writes one small state file per terminal, which is how the deck learns what each agent is doing.
+5. Register the hook (every backend except herdr and herdr-app). It writes one small state file per terminal, which is how the deck learns what each agent is doing.
 
    ```
    ./install.sh hooks
@@ -167,10 +168,10 @@ Handoff folders searched: `handoffDirs`, `<git toplevel>/docs/summaries`, `<cwd>
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `"auto"` | `auto`, `herdr`, `tmux` or `terminal` |
+| `backend` | `"auto"` | `auto`, `herdr-app`, `herdr`, `tmux` or `terminal` |
 | `herdrSession` | `""` | herdr: pass `--session <name>` to every herdr call |
 | `agentKind` | `"claude"` | herdr: `--kind` for New |
-| `agentCmd` | `"claude"` | tmux: command New runs in a new window |
+| `agentCmd` | `"claude"` | tmux, herdr-app: command New runs in a new window or tab |
 | `newSessionCmd` | `""` | terminal: shell command for New; `{cwd}` becomes the quoted folder. Empty: New flashes red |
 | `typer` | `"auto"` | terminal: `auto`, `xdotool`, `wtype` or `ydotool` |
 | `voiceCmd` | `""` | Shell command the Voice button runs (detached) |
@@ -201,7 +202,7 @@ Defaults live in `src/paths.js`.
 
 **Keys are blank.** Check `~/.local/state/coding-deck/deck.log` for `pad entered Console mode; redrawing`. No such line means the pad has not reported Console mode: use the knob menu. Also make sure no other program has the pad open. If art is cropped, try `keyPx` 100.
 
-**Slots are empty.** Without herdr, sessions only appear once the hook has fired. Run `./install.sh status`, restart your agent sessions, and send a prompt. Only interactive sessions (CLI, desktop app, VS Code extension) are tracked. Check `windowHours`. A tmux pane running `claude` or `codex` with no hook data shows as idle with its folder name.
+**Slots are empty.** Without herdr or herdr-app, sessions only appear once the hook has fired. Run `./install.sh status`, restart your agent sessions, and send a prompt. Only interactive sessions (CLI, desktop app, VS Code extension) are tracked. Check `windowHours`. A tmux pane running `claude` or `codex` with no hook data shows as idle with its folder name.
 
 **Keys do nothing under Wayland.** Without a targeted driver the deck types into the focused window, and GNOME Wayland offers no tool for that without `ydotoold`. `deck.log` says `no typer available`. Run the agents in tmux (the keys then go to the pane directly), or start `ydotoold` and see [docs/BACKENDS.md](docs/BACKENDS.md).
 
@@ -220,19 +221,22 @@ Edit this table as things get tested.
 | Area | Status |
 |---|---|
 | Opening the pad, drawing images, Console-mode redraw | Verified on the pad |
-| Key and knob input | Verified on the pad with the original event reader. The reader was then changed to polling (the event reader crashes on close); input through the polling reader still needs one key press to confirm |
+| Key and knob input | Verified on the pad, including through the polling reader |
 | Clean shutdown | Verified on the pad: 40 of 40 clean exits with the polling reader |
-| herdr: session list, tap-to-focus | Verified on the pad |
+| herdr: session list | Verified on the pad |
+| herdr: tap-to-focus | Changes herdr's focused pane (checked with `herdr pane layout`). Not seen in the herdr terminal UI; the first test watched the Herdr desktop app, which is a different program |
 | herdr: New key, prompt, keys, read | Verified against a throwaway herdr session, not from the pad |
+| herdr-app: session list, tap-to-focus, context size | Verified against the live desktop app (Herdr 0.1.20, herdr-core 0.1.23). Tap-to-focus was also confirmed from the pad with the same commands in a development build, not yet with this backend file |
+| herdr-app: read, prompt, keys, New | Run through the backend against throwaway terminals and a throwaway tab. Not pressed from the pad into a live agent |
 | tmux backend with real Claude Code: hook states, prompt, keys, context size | Verified against a real tmux server, not from the pad |
-| Handoff flow (`/handoff`, verify file, `/clear`, `/pickup <file>`) | Verified end to end with real Claude Code in tmux (15 s). Not yet run from the pad, and not yet run through herdr |
+| Handoff flow (`/handoff`, verify file, `/clear`, `/pickup <file>`) | Verified end to end with real Claude Code in tmux (15 s). Not yet run from the pad, and not yet run through herdr or herdr-app |
 | Slot faces and context meter display | Rendered and checked as images; not yet seen on the pad |
 | Terminal backend: kitty, WezTerm, xdotool, wtype, ydotool | Command lines unit-tested only; never run |
 | Hooks inside the VS Code extension | Not verified |
 | Codex CLI: hook states, context size | Not verified (hook shape taken from Codex's docs; context formula inferred from one sample) |
 | udev rule | Not verified (the development machine had open permissions) |
 
-Known gaps: Codex `Interrupt` is not mapped, so an interrupted Codex session shows working until its next event or the 10-minute stale rule. herdr Codex agents get no context meter. Codex context size is inferred from one sample.
+Known gaps: Codex `Interrupt` is not mapped, so an interrupted Codex session shows working until its next event or the 10-minute stale rule. herdr Codex agents get no context meter. herdr-app finds session ids for Claude Code only. Codex context size is inferred from one sample.
 
 ## Credits
 

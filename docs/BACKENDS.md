@@ -1,8 +1,8 @@
 # Backends
 
-A backend answers two questions: which agent sessions exist and what state are they in, and how do keys and prompts reach a session. Exactly one backend is active. Set it with `backend` in `~/.config/coding-deck/config.json`: `auto` (default), `herdr`, `tmux` or `terminal`.
+A backend answers two questions: which agent sessions exist and what state are they in, and how do keys and prompts reach a session. Exactly one backend is active. Set it with `backend` in `~/.config/coding-deck/config.json`: `auto` (default), `herdr-app`, `herdr`, `tmux` or `terminal`.
 
-`auto` picks herdr if `herdr agent list` answers, else tmux if a server runs on the default socket (`$TMUX_TMPDIR` or `/tmp`, `tmux-<uid>/default`), else terminal. The result is logged at startup (`backend: tmux (auto)`) and is read once; restart the deck to change it.
+`auto` picks herdr-app if `herdr-app ls` answers with a space, else herdr if `herdr agent list` answers, else tmux if a server runs on the default socket (`$TMUX_TMPDIR` or `/tmp`, `tmux-<uid>/default`), else terminal. The result is logged at startup (`backend: tmux (auto)`) and is read once; restart the deck to change it.
 
 ## Interface
 
@@ -10,7 +10,7 @@ Each file in `src/backends/` exports `create({ cfg, exec, log })` and returns th
 
 | Member | Meaning |
 |---|---|
-| `name` | `'herdr'`, `'tmux'` or `'terminal'` |
+| `name` | `'herdr-app'`, `'herdr'`, `'tmux'` or `'terminal'` |
 | `available()` | Sync and cheap: can this backend run here right now? Used by `auto` |
 | `snapshot()` | `{ now, host, records: [], hooks: [Session...] }` for `src/store.js` |
 | `current()` | Target id of the session the user is looking at, or `null` |
@@ -22,28 +22,28 @@ Each file in `src/backends/` exports `create({ cfg, exec, log })` and returns th
 | `newSession(cwd)` | Start a new agent session. Throws if unsupported |
 | `can(target, what)` | `what` is `'focus'`, `'target'`, `'read'` or `'new'`; true or false per session |
 
-A Session record: `key` (stable per pane or terminal), `hostSessionId` (the target id), `cliSessionId`, `state` (`working`, `input`, `stopped`, `idle`, `error`, `ended`), `at` (time of the last change), `cwd`, `firstPrompt` (the title), `ctx` (context tokens), `transcript`, `focused`. Optional: `detail`, `agent`, `live` (set by herdr: its state is current, so it is never marked stale), `locator` (where the hook ran).
+A Session record: `key` (stable per pane or terminal), `hostSessionId` (the target id), `cliSessionId`, `state` (`working`, `input`, `stopped`, `idle`, `error`, `ended`), `at` (time of the last change), `cwd`, `firstPrompt` (the title), `ctx` (context tokens), `transcript`, `focused`. Optional: `detail`, `agent`, `live` (set by herdr and herdr-app: their state is current, so it is never marked stale), `locator` (where the hook ran).
 
 The deck shows a stale `working` session (no event for 10 minutes, not `live`) as idle.
 
 ## Capability matrix
 
-| | herdr | tmux | terminal: tmux pane | terminal: kitty | terminal: WezTerm | terminal: typed |
-|---|---|---|---|---|---|---|
-| Session list from | `herdr agent list` | Hook state files, plus panes running `claude` or `codex` | Hook | Hook | Hook | Hook |
-| Needs the hook | No | No (better with: state, title, context) | Yes | Yes | Yes | Yes |
-| Tap slot (focus) | Yes | Yes: switches the most recently used client; does not raise the terminal window | Yes | Yes | Yes (`activate-pane`, behaviour unverified) | X11 with xdotool: `windowactivate $WINDOWID`; VS Code: `code <cwd>`; otherwise no (never on GNOME Wayland) |
-| Untargeted keys go to | herdr's focused agent | Active pane of the most recently used client | The window with OS focus, via a typer | Same | Same | Same |
-| Targeted keys and prompt (Handoff) | Yes | Yes | Yes | Yes | Yes | No (Handoff refuses) |
-| Read screen | Yes | Yes | Yes | No | No | No |
-| New key | `pane split` then `agent start` | `new-window` | `newSessionCmd` | `newSessionCmd` | `newSessionCmd` | `newSessionCmd` |
-| Context meter | Claude agents only (found by session id) | From hook `transcript_path` (Claude, Codex) | Same | Same | Same | Same |
+| | herdr | herdr-app | tmux | terminal: tmux pane | terminal: kitty | terminal: WezTerm | terminal: typed |
+|---|---|---|---|---|---|---|---|
+| Session list from | `herdr agent list` | `herdr-app ls` | Hook state files, plus panes running `claude` or `codex` | Hook | Hook | Hook | Hook |
+| Needs the hook | No | No | No (better with: state, title, context) | Yes | Yes | Yes | Yes |
+| Tap slot (focus) | Yes | Yes: `agent.focus` switches space and tab | Yes: switches the most recently used client; does not raise the terminal window | Yes | Yes | Yes (`activate-pane`, behaviour unverified) | X11 with xdotool: `windowactivate $WINDOWID`; VS Code: `code <cwd>`; otherwise no (never on GNOME Wayland) |
+| Untargeted keys go to | herdr's focused agent | The agent the app has focused | Active pane of the most recently used client | The window with OS focus, via a typer | Same | Same | Same |
+| Targeted keys and prompt (Handoff) | Yes | Yes | Yes | Yes | Yes | Yes | No (Handoff refuses) |
+| Read screen | Yes | Yes | Yes | Yes | No | No | No |
+| New key | `pane split` then `agent start` | `tab.new` | `new-window` | `newSessionCmd` | `newSessionCmd` | `newSessionCmd` | `newSessionCmd` |
+| Context meter | Claude agents only (found by session id) | Claude Code only (session id from `~/.claude/sessions`) | From hook `transcript_path` (Claude, Codex) | Same | Same | Same | Same |
 
 The kitty, WezTerm, xdotool, wtype and ydotool drivers were written from documented syntax and have never been run against the real programs. Only their command lines are checked.
 
 ## herdr
 
-[herdr](https://herdr.dev) already tracks each agent's state, so the deck reads `herdr agent list` and needs no hook. Target ids are herdr pane ids.
+[herdr](https://herdr.dev) already tracks each agent's state, so the deck reads `herdr agent list` and needs no hook. Target ids are herdr pane ids. If you use the Herdr desktop app instead, see `herdr-app`.
 
 - Config: `herdrSession` adds `--session <name>` to every call. `agentKind` is the `--kind` for New.
 - Keys go to `herdr agent send-keys`, prompts to `herdr agent prompt` (herdr refuses while a dialog is open).
@@ -52,6 +52,23 @@ The kitty, WezTerm, xdotool, wtype and ydotool drivers were written from documen
 - herdr gives no timestamps, so the deck remembers when it last saw each status change.
 
 Untargeted keys (`current()`) go to herdr's focused agent.
+
+## herdr-app
+
+The Herdr desktop app. It is a different program from the `herdr` command-line program above, with its own session list: a deck pointed at `herdr` shows and focuses panes the desktop app never shows. Pick the backend for the program you actually look at. No hook needed. Target ids are terminal addresses (`t7`).
+
+- List: `herdr-app ls` (every terminal that has an app, across all spaces and tabs) and `herdr-app status` (which agent you are looking at).
+- Focus: `herdr-app do agent.focus --terminal <t>`. It switches the window to that agent's tab.
+- Keys go to `hc keys <t>`, prompts to `hc send <t>`. `hc send` refuses while the agent is blocked on a dialog; the deck never passes `--force`.
+- Read: `hc read <t> --lines <n>`.
+- New runs `herdr-app do tab.new --name <folder name> --folder <cwd> --argv '["<agentCmd>"]' --focus false`. `agentCmd` (default `claude`) is the program; it is split on spaces into the argv, so `claude --model x` works and quoted arguments do not. What is shown does not change.
+- The titles come from `hc get <t> --json` (cached for 10 s), falling back to the tab name.
+- The app knows no agent session id. For Claude Code the deck reads `~/.claude/sessions/<pid>.json` and the `HC_TERMINAL_ID` in `/proc/<pid>/environ`, and takes the newest process per terminal that is not suspended (Ctrl+Z). This is Linux only (`/proc`) and Claude only. Other agents get status and keys, but no context meter and no Handoff (Handoff refuses a session with no session id before sending anything).
+- Statuses come from `herdr-app ls`. A finished turn shows `done` until you look at it, then `idle`.
+- `herdr-app ls` reports the open window. What it answers with the window closed is not verified.
+- `auto` tries herdr-app before herdr: a `herdr` server can keep running in the background with sessions nobody is looking at.
+
+Untargeted keys (`current()`) go to the agent the app has focused.
 
 ## tmux
 
@@ -127,6 +144,7 @@ Set `newSessionCmd`, for example `"kitty --directory {cwd} claude"`. `{cwd}` is 
 | You have | Use |
 |---|---|
 | herdr | herdr |
+| The Herdr desktop app | herdr-app |
 | Agents in tmux | tmux |
 | kitty with remote control, or WezTerm | terminal (unverified drivers) |
 | Anything else on X11 | terminal, xdotool (status, focus, and keys to the focused window) |

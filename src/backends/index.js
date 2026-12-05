@@ -2,7 +2,7 @@
 //
 // Each module exports create({ cfg, exec, log }) returning exactly this object
 // (exec(cmd, args, opts) -> Promise<stdout> is injectable for tests):
-//   name                     'herdr' | 'tmux' | 'terminal'
+//   name                     'herdr-app' | 'herdr' | 'tmux' | 'terminal'
 //   available()              sync + cheap: can this backend run here right now?
 //   async snapshot()         -> { now, host, records: [], hooks: [Session...] } for store.js
 //   async current()          -> target id of the session the user is looking at, or null
@@ -18,20 +18,23 @@
 //   state: 'working'|'input'|'stopped'|'idle'|'error'|'ended', at, cwd, firstPrompt (title),
 //   ctx, transcript, focused }.
 const BACKENDS = {
+  'herdr-app': require('./herdr-app'),
   herdr: require('./herdr'),
   tmux: require('./tmux'),
   terminal: require('./terminal'),
 };
 
-// cfg.backend: 'auto' = herdr if its server answers, else tmux if a server runs, else terminal.
+// cfg.backend: 'auto' = herdr-app if the Herdr desktop app answers, else herdr if its server answers, else tmux if a
+// server runs, else terminal. herdr-app goes first: it lists what its window shows, while a herdr server can sit in
+// the background with sessions nobody is looking at.
 function pick(cfg, log = () => {}) {
   const want = cfg.backend || 'auto';
   let b;
   if (want === 'auto') {
-    b = ['herdr', 'tmux'].map(n => BACKENDS[n].create({ cfg, log })).find(x => x.available())
+    b = ['herdr-app', 'herdr', 'tmux'].map(n => BACKENDS[n].create({ cfg, log })).find(x => x.available())
       || BACKENDS.terminal.create({ cfg, log });
   } else {
-    if (!BACKENDS[want]) throw new Error(`unknown backend "${want}" (use auto, herdr, tmux or terminal)`);
+    if (!BACKENDS[want]) throw new Error(`unknown backend "${want}" (use auto, herdr-app, herdr, tmux or terminal)`);
     b = BACKENDS[want].create({ cfg, log });
   }
   log(`backend: ${b.name}${want === 'auto' ? ' (auto)' : ''}`);
