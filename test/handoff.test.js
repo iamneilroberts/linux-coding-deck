@@ -84,6 +84,15 @@ test('exactly 1 file: handoff, clear, then pickup of that file once the session 
   ]);
 });
 
+test('a session with no session id is refused before anything is sent', async () => {
+  const b = fake();
+  b.st.sid = '';
+  const r = await run(b);
+  assert.strictEqual(r.run.step, 'failed');
+  assert.match(r.run.error, /no session id/);
+  assert.deepStrictEqual(b.sent, []);
+});
+
 test('a question mid-handoff waits instead of failing', async () => {
   const b = fake({ blocked: true });
   const r = await run(b);

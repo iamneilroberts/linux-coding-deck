@@ -70,6 +70,8 @@ async function waitTurn(backend, target, run, ms) {
 async function flow(s, backend, cfg, run, log) {
   const target = s.hostId;
   const before = await backend.agent(target);
+  // /clear is confirmed by the session id changing, so without one nothing is sent.
+  if (!before.sid) throw new Error(`no session id for this session, so ${cfg.clearCmd} could not be confirmed; nothing sent`);
   const t0 = Date.now() - 2000;
 
   log(`sending ${cfg.handoffCmd}`);
