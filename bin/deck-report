@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+// Report an agent's state to the deck, for agents without deck-hook.mjs support.
+//   deck-report <working|input|done|idle|error|ended> [--detail text] [--title text]
+// The terminal it runs in decides which slot it lands on (same rules as the hook).
+// Extra arguments are ignored, so it can sit in Codex's `notify = [...]`, which appends a JSON one.
+const STATES = { working: 'working', input: 'input', done: 'stopped', idle: 'idle', error: 'error', ended: 'ended' };
+const args = process.argv.slice(2);
+const opt = name => { const i = args.indexOf(name); return i !== -1 ? args[i + 1] || '' : undefined; };
+const state = STATES[args[0]];
+if (!state) {
+  console.error(`usage: deck-report <${Object.keys(STATES).join('|')}> [--detail text] [--title text]`);
+  process.exit(2);
+}
+import('../hooks/lib/state.mjs')
+  .then(({ write }) => write({ agent: 'other', sessionId: '', state, detail: opt('--detail'), title: opt('--title'), event: 'deck-report', cwd: process.cwd() }))
+  .catch(e => { console.error(`deck-report: ${e.message}`); process.exit(1); });

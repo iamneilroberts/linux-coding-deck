@@ -1,4 +1,4 @@
-// Draws the whole deck to an HTML page, using your real Claude sessions.
+// Draws the whole deck to an HTML page, using your real sessions from the configured backend.
 // Lets you see and tune the key faces without the pad being driven.
 //
 //   node tools/faces.js            write deck-preview.html and print the path
@@ -8,6 +8,8 @@ const path = require('node:path');
 const R = require('../src/render');
 const KM = require('../src/keymap');
 const { Store } = require('../src/store');
+const backends = require('../src/backends');
+const { loadConfig } = require('../src/paths');
 
 const demo = process.argv.includes('--demo');
 const KEY_PX = 112;
@@ -19,11 +21,12 @@ const DEMO_SLOTS = [
   { state: 'input', title: 'Approve the push to main', project: 'api-server', since: Date.now() - 7 * 60e3 },
   { state: 'done', title: 'Fix the login redirect', project: 'web-client', since: Date.now() - 22 * 60e3 },
   { state: 'error', title: 'Rebuild the asset bundle', project: 'game-engine', since: Date.now() - 41 * 60e3 },
-  { state: 'seen', title: 'Tidy the changelog', project: 'docs-site', since: Date.now() - 3 * 3600e3 },
+  { state: 'idle', title: 'Tidy the changelog', project: 'docs-site', since: Date.now() - 3 * 3600e3 },
   null,
 ];
 
-function build() {
+let source = 'demo';
+async function build() {
   if (demo) {
     return {
       slot: i => (DEMO_SLOTS[i] ? { ...DEMO_SLOTS[i], index: i } : null),
@@ -33,15 +36,20 @@ function build() {
       projects: [{ name: 'deck' }, { name: 'api-server' }, { name: 'web-client' }],
       projectName: () => 'deck',
       needsMe: (inProject = true) => (inProject ? [DEMO_SLOTS[1], DEMO_SLOTS[3]] : [DEMO_SLOTS[2]]),
-      focused: { effort: 'high' },
     };
   }
-  const st = new Store(() => {}, 'local');
-  st.apply(require('../src/store').snapshot());
+  const backend = backends.pick(loadConfig(), m => console.log(m));
+  source = backend.name;
+  // A throwaway slots file, so the preview does not reshuffle the running deck's slots.
+  const tmp = path.join(require('node:os').tmpdir(), `deck-faces-${process.pid}.json`);
+  const st = new Store(() => {}, () => backend.snapshot(), tmp);
+  await st.refresh();
+  fs.rmSync(tmp, { force: true });
   return st;
 }
 
-const st = build();
+(async () => {
+const st = await build();
 const tick = 1;
 const model = 'opus';
 
@@ -64,7 +72,7 @@ function faceFor(k) {
     }
     case 'page': {
       const total = st.slots.filter(Boolean).length;
-      return R.pageFace(0, total > KM.slotsPerPage ? 2 : 1, st.overflow, { label: 'THIS PC', remote: false, forced: false, online: true });
+      return R.pageFace(0, total > KM.slotsPerPage ? 2 : 1, st.overflow, { label: source, online: true });
     }
     case 'project': {
       const name = st.projectName();
@@ -85,12 +93,12 @@ const rows = KM.GRID.map((row, r) =>
 
 const strip = `<div class="row strip">` +
   KM.round.map(a => `<div class="key round">${img(faceFor({ action: a, slot: null }))}<span>${a} (button)</span></div>`).join('') +
-  `<div class="key"><img src="${R.toDataUrl(R.effortFace('high', false, 1))}" width="${KEY_PX}" height="${KEY_PX}" alt=""><span>knob: effort</span></div>` +
+  `<div class="key"><img src="${R.toDataUrl(R.stripFace('session', {}))}" width="${KEY_PX}" height="${KEY_PX}" alt=""><span>knob: session</span></div>` +
   `</div>`;
 
-const html = `<!doctype html><meta charset="utf-8"><title>Vibe Controller deck preview</title>
+const html = `<!doctype html><meta charset="utf-8"><title>linux-coding-deck preview</title>
 <style>
-  body { background:#17181c; color:#d6d8de; font:14px "Segoe UI",system-ui,sans-serif; margin:0; padding:32px; }
+  body { background:#17181c; color:#d6d8de; font:14px system-ui,sans-serif; margin:0; padding:32px; }
   h1 { font-size:19px; font-weight:600; margin:0 0 4px; }
   p.sub { color:#8a8e99; margin:0 0 28px; }
   .deck { display:inline-block; background:#0b0c0e; border:1px solid #2a2c31; border-radius:16px; padding:18px; }
@@ -102,8 +110,8 @@ const html = `<!doctype html><meta charset="utf-8"><title>Vibe Controller deck p
   .key.round img { border-radius:50%; }
   .key span { font-size:11px; color:#6f7380; letter-spacing:.4px; }
 </style>
-<h1>Vibe Controller &mdash; VSD N1 deck</h1>
-<p class="sub">${demo ? 'Made-up sessions' : 'Your real Claude sessions'} &middot; keys drawn at ${KEY_PX}px &middot; ${new Date().toLocaleString()}</p>
+<h1>linux-coding-deck &mdash; VSD N1</h1>
+<p class="sub">${demo ? 'Made-up sessions' : 'Your real sessions'} &middot; keys drawn at ${KEY_PX}px &middot; ${new Date().toLocaleString()}</p>
 <div class="deck">
 ${strip}
 ${rows}
@@ -117,3 +125,4 @@ if (!demo) {
   console.log(`Using your real data: ${live} session(s) in slots, ${st.needsMe(true).length} waiting on you.`);
   if (!live) console.log('No sessions in the window yet. Try `node tools/faces.js --demo` to see every state.');
 }
+})().catch(e => { console.error(e.stack || e.message); process.exit(1); });

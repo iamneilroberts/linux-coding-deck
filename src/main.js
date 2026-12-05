@@ -1,28 +1,31 @@
-// Vibe Controller: a Claude Code control deck on the VSD N1, straight over USB HID.
-// No VSD Craft, no plugin host. Run with `npm start`.
+// linux-coding-deck: a control deck for coding-agent sessions on the VSD N1 pad, straight
+// over USB HID. Run with `npm start`.
 //
 // The pieces:
 //   device.js    opens the pad, writes key images, turns input reports into events
 //   protocol.js  the byte layouts (the only file that cares about the wire format)
 //   keymap.js    which physical key does what
-//   store.js     builds the session list from the Claude hook state + desktop records
+//   backends/    where sessions come from and where keys go: herdr, tmux or any terminal
+//   store.js     sticky slots, pages, projects, who needs you, from the backend's snapshot
 //   render.js    draws each key face and rasterises it
-//   sendkeys.ps1 focuses Claude and sends keystrokes
+//   handoff.js   the Handoff key's /handoff -> /clear -> /pickup run
 const fs = require('node:fs');
-const path = require('node:path');
-const http = require('node:http');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 
 const R = require('./render');
 const KM = require('./keymap');
+const paths = require('./paths');
+const backends = require('./backends');
+const handoff = require('./handoff');
 const { Deck, isPresent } = require('./device');
-const { Store, loadConfig, DECK_DIR } = require('./store');
+const { Store } = require('./store');
 
 let protocol = null;
 try { protocol = require('./protocol'); } catch (e) { protocol = null; }
 
-fs.mkdirSync(DECK_DIR, { recursive: true });
-const LOG_FILE = path.join(DECK_DIR, 'deck.log');
+fs.mkdirSync(paths.STATE_DIR, { recursive: true });
+const LOG_FILE = paths.LOG_FILE;
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}`;
   try {
@@ -34,9 +37,9 @@ function log(msg) {
 process.on('uncaughtException', e => log(`uncaught: ${e.stack || e}`));
 process.on('unhandledRejection', e => log(`unhandled: ${(e && e.stack) || e}`));
 
-// Only one deck at a time. Windows let two processes open the pad at once, and they then
-// fight over it: doubled key presses and interleaved image writes.
-const LOCK_FILE = path.join(DECK_DIR, 'deck.pid');
+// Only one deck at a time: two processes on the pad fight over it (doubled key presses,
+// interleaved image writes).
+const LOCK_FILE = paths.PID_FILE;
 function claimLock() {
   try {
     const prev = Number(fs.readFileSync(LOCK_FILE, 'utf8'));
@@ -51,84 +54,20 @@ function claimLock() {
 }
 if (!claimLock()) process.exit(0);
 
-// ---------- key sender (one long-lived PowerShell) ----------
-let helper = null;
-let fgInfo = { proc: '', title: '' };
-function sender() {
-  if (helper && !helper.killed && helper.exitCode === null) return helper;
-  helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sendkeys.ps1')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  let buf = '';
-  helper.stdout.on('data', d => {
-    buf += String(d);
-    let i;
-    while ((i = buf.indexOf('\n')) !== -1) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (line.startsWith('fg ')) { try { fgInfo = JSON.parse(line.slice(3)); } catch {} }
-      else if (line && !line.startsWith('ok ')) log(`helper: ${line}`);
-    }
-  });
-  helper.stderr.on('data', d => log(`helper err: ${String(d).trim()}`));
-  helper.on('exit', c => log(`helper exit ${c}`));
-  return helper;
-}
-function sendLocal(cmd) {
-  try { sender().stdin.write(JSON.stringify(cmd) + '\n'); } catch (e) { log(`send failed: ${e.message}`); }
-}
+const backend = backends.pick(paths.loadConfig(), log);
+const st = new Store(log, () => backend.snapshot());
 
-// ---------- remote PCs (unchanged from the old deck) ----------
-function request(remote, method, urlPath, body) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(urlPath, remote.url);
-    const data = body ? JSON.stringify(body) : null;
-    const req = http.request(u, {
-      method, timeout: 2500,
-      headers: { 'x-deck-token': remote.token, ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) },
-    }, res => {
-      let out = '';
-      res.on('data', d => { out += d; });
-      res.on('end', () => {
-        if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode} ${out.slice(0, 80)}`));
-        try { resolve(JSON.parse(out)); } catch (e) { reject(e); }
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
-    if (data) req.write(data);
-    req.end();
+// Run one backend call for a key press: flash the key now, red if the call fails.
+let lastPress = null; // key index of the latest press
+function act(what, fn, i = lastPress) {
+  if (i !== null) showOk(i);
+  Promise.resolve().then(fn).catch(e => {
+    log(`${what} failed: ${String(e.message || e).split('\n')[0]}`);
+    if (i !== null) showAlert(i);
   });
 }
-
-const stores = new Map([['local', new Store(log, 'local')]]);
-let remotes = {};
-function syncRemotes() {
-  remotes = loadConfig().remotes || {};
-  for (const [host, r] of Object.entries(remotes)) {
-    if (!stores.has(host)) stores.set(host, new Store(log, host, () => request(remotes[host] || r, 'GET', '/snapshot')));
-  }
-}
-syncRemotes();
-
-let mode = 'auto'; // 'auto' | 'local' | a remote host name
-function remoteFor(title) {
-  const host = String(title || '').split(' - ')[0].trim().toLowerCase();
-  return Object.keys(remotes).find(h => h.toLowerCase() === host) || null;
-}
-function activeName() {
-  if (mode !== 'auto') return stores.has(mode) ? mode : 'local';
-  if (/^(mstsc|msrdc)$/i.test(fgInfo.proc || '')) return remoteFor(fgInfo.title) || 'local';
-  return 'local';
-}
-const active = () => stores.get(activeName());
-
-function exec(cmd) {
-  const name = activeName();
-  if (name === 'local') return sendLocal(cmd);
-  request(remotes[name], 'POST', '/cmd', cmd).catch(e => log(`remote ${name} cmd failed: ${e.message}`));
-}
-const openUrl = url => exec({ op: 'open', url });
-const keys = k => exec({ op: 'keys', keys: k });
-const type = (text, enter = true) => exec({ op: 'type', text, enter });
+const keys = (...names) => act(`keys ${names.join(' ')}`, () => backend.keys(null, ...names));
+const type = text => act(`prompt ${text}`, () => backend.prompt(null, text));
 
 // ---------- deck state ----------
 let deck = null;
@@ -138,43 +77,35 @@ const lastSent = new Map();  // key index -> hash of the image last written
 const downAt = new Map();    // "type:index" -> when it went down
 const flash = new Map();     // key index -> { kind: 'ok'|'alert', until }
 
-let effortPick = null;
-let effortPickAt = 0;
-let effortTimer = null;
-
-// The real model comes from the open session's own record, the same place as effort.
-// Reading ~/.claude/settings.json instead was wrong: that is only the global default, so
-// the key showed "sonnet" while the session was actually on Opus.
-let modelPick = null;   // what we just asked for, until the record catches up
-let modelPickAt = 0;
-let listening = false;  // is dictation running? Claude will not tell us, so we track it
-
-const sessionModel = () => (active().focused && active().focused.model) || '';
-
-function shownModel() {
-  // Our own pick wins briefly so the key reacts the instant you press it.
-  if (modelPick) {
-    if (R.modelFamily(sessionModel()) === modelPick || Date.now() - modelPickAt > 8000) modelPick = null;
-    else return modelPick;
-  }
-  return sessionModel();
-}
-
-const currentEffort = () => (active().focused && active().focused.effort) || 'high';
-
-function sourceInfo() {
-  const name = activeName();
-  return { label: name === 'local' ? 'THIS PC' : name, remote: name !== 'local', forced: mode !== 'auto', online: stores.get(name).online };
-}
+// No backend can read the model back, so the Model key shows the last one the deck set.
+let modelSet = '';
 
 // ---------- drawing ----------
 function faceFor(k) {
-  const st = active();
   switch (k.action) {
     case 'slot': {
-      if (!st.online) return R.offlineFace(activeName());
-      return R.slotFace(st.slot(k.slot + page * KM.slotsPerPage), tick);
+      if (!st.online) return R.offlineFace(backend.name);
+      let s = st.slot(k.slot + page * KM.slotsPerPage);
+      const run = s && handoff.runs.get(s.hostId);
+      if (run) s = { ...s, step: run.paused ? 'question' : run.step };
+      const svg = R.slotFace(s, tick);
+      // The knob's pick gets a thick white ring.
+      return k.slot === cursor ? svg.replace(/<\/svg>$/, '<rect x="4" y="4" width="136" height="136" rx="18" fill="none" stroke="#ffffff" stroke-width="8"/></svg>') : svg;
     }
+    case 'handoff': {
+      // Running: the step. Finished: DONE/FAILED until tapped. Otherwise: who needs one.
+      const run = handoff.active() || handoff.finished();
+      if (run) {
+        const label = run.paused ? 'Question' : run.step;
+        return R.commandFace('handoff', label, { accent: run.step === 'failed' ? R.COLORS.error : run.step === 'done' ? R.COLORS.done : '#fb923c' });
+      }
+      const due = handoffDue();
+      if (!due.length) return R.commandFace('handoff', 'Handoff');
+      const urgent = due[0].ctx >= st.cfg.ctxUrgent;
+      return R.commandFace('handoff', due[0].title.split(/\s+/).slice(0, 2).join(' '), { accent: urgent ? R.COLORS.error : '#fb923c', badge: String(due.length) });
+    }
+    case 'mode': return R.commandFace('plan', 'Mode');
+    case 'compact': return R.commandFace('compact', 'Compact');
     case 'new': return R.commandFace('new', 'New');
     case 'approve': return R.commandFace('approve', 'Approve');
     case 'reject': return R.commandFace('reject', 'Reject');
@@ -182,9 +113,7 @@ function faceFor(k) {
     case 'plan': return R.commandFace('plan', 'Plan');
     case 'voice': return R.commandFace('voice', 'Voice');
     case 'stop': return R.commandFace('stop', 'Stop');
-    // The knob has its own screen on the top strip now, so this key is just the model.
-    case 'model': return R.modelFace(shownModel(), !!modelPick);
-    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick);
+    case 'model': return R.modelFace(modelSet, false);
     case 'next': {
       const list = st.needsMe();
       const err = list.some(s => s.state === 'error');
@@ -193,7 +122,7 @@ function faceFor(k) {
     }
     case 'page': {
       const total = st.slots.filter(Boolean).length;
-      return R.pageFace(page, total > KM.slotsPerPage ? 2 : 1, st.overflow, sourceInfo());
+      return R.pageFace(page, total > KM.slotsPerPage ? 2 : 1, st.overflow, { label: backend.name, online: st.online });
     }
     case 'project': {
       const name = st.projectName();
@@ -211,17 +140,31 @@ function flashOverlay(svg, kind) {
   return svg.replace(/<\/svg>$/, `<rect width="100%" height="100%" fill="${c}" opacity="0.28"/></svg>`);
 }
 
+// Flash state for a key index, dropping it once it has run out.
+function flashFor(i, now) {
+  const f = flash.get(i);
+  if (f && f.until <= now) flash.delete(i);
+  return f && f.until > now ? f : null;
+}
+
 function stripFaceFor(action) {
-  if (action === 'effort') return R.stripFace('effort', { level: effortPick || currentEffort(), pending: !!effortPick });
-  if (action === 'voice') return R.stripFace('voice', { listening, tick });
+  if (action === 'voice') return R.stripFace('voice', { dim: !paths.loadConfig().voiceCmd });
+  if (action === 'session') {
+    const s = cursorSession();
+    return R.stripFace('session', s ? { title: s.title, state: s.state } : {});
+  }
   return R.stripFace(action);
 }
 
-// The three small screens above the grid: the two round buttons and the knob.
+// The three small screens above the grid: the two round buttons and the knob. A round
+// button's press flashes its screen (round button n is key index -1 - n).
 function drawStrip() {
   if (!deck || !protocol.stripCount) return;
+  const now = Date.now();
   for (let i = 0; i < Math.min(KM.strip.length, protocol.stripCount); i++) {
-    const svg = stripFaceFor(KM.strip[i]);
+    let svg = stripFaceFor(KM.strip[i]);
+    const f = i < KM.round.length ? flashFor(-1 - i, now) : null;
+    if (f) svg = flashOverlay(svg, f.kind);
     const key = `strip:${i}`;
     if (lastSent.get(key) === svg) continue;
     lastSent.set(key, svg);
@@ -238,11 +181,8 @@ function draw() {
   for (const k of KM.keys) {
     let svg = faceFor(k);
     if (!svg) continue;
-    const f = flash.get(k.index);
-    if (f) {
-      if (f.until > now) svg = flashOverlay(svg, f.kind);
-      else flash.delete(k.index);
-    }
+    const f = flashFor(k.index, now);
+    if (f) svg = flashOverlay(svg, f.kind);
     // Cheap change test: the SVG string is the face's identity.
     if (lastSent.get(k.index) === svg) continue;
     lastSent.set(k.index, svg);
@@ -262,52 +202,27 @@ async function refreshAndDraw() {
   if (refreshing) return;
   refreshing = true;
   try {
-    syncRemotes();
-    await active().refresh();
+    await st.refresh();
+    R.setContextLimits({ warn: st.cfg.ctxWarn, urgent: st.cfg.ctxUrgent, max: st.cfg.ctxMax });
   } catch (e) { log(`refresh: ${e.stack || e}`); }
   refreshing = false;
   draw();
 }
 
-const showOk = i => { flash.set(i, { kind: 'ok', until: Date.now() + 350 }); draw(); };
-const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }); draw(); };
+function showOk(i) { flash.set(i, { kind: 'ok', until: Date.now() + 350 }); draw(); }
+function showAlert(i) { flash.set(i, { kind: 'alert', until: Date.now() + 500 }); draw(); }
 
 // ---------- actions ----------
 function jump(s, i) {
-  if (!s || !s.hostId) { if (s) log(`no desktop id for ${s.key}`); return showAlert(i); }
-  openUrl(`claude://code/continue?session=${encodeURIComponent(s.hostId)}`);
-  showOk(i);
-}
-
-function applyEffort(i) {
-  clearTimeout(effortTimer);
-  const level = effortPick || currentEffort();
-  effortPick = null;
-  type(`/effort ${level}`);
-  log(`effort -> ${level} on ${activeName()}`);
-  if (i !== undefined) showOk(i);
-  setTimeout(refreshAndDraw, 1500);
-}
-
-function applyModel(next, i) {
-  modelPick = next;
-  modelPickAt = Date.now();
-  type(`/model ${next}`);
-  log(`model -> ${next} on ${activeName()}`);
-  showOk(i);
-  setTimeout(refreshAndDraw, 2000);
-}
-
-function cycleMode() {
-  const order = ['auto', 'local', ...Object.keys(remotes)];
-  mode = order[(order.indexOf(mode) + 1) % order.length];
-  log(`source mode -> ${mode}`);
+  if (!s) return showAlert(i);
+  act(`focus ${s.hostId}`, () => backend.focus(s.hostId), i);
 }
 
 function onPress(k, heldMs) {
   const long = heldMs > KM.HOLD_MS;
-  const st = active();
+  const cfg = paths.loadConfig();
   const i = k.index;
+  lastPress = i;
   switch (k.action) {
     case 'slot': {
       const s = st.slot(k.slot + page * KM.slotsPerPage);
@@ -316,75 +231,87 @@ function onPress(k, heldMs) {
       break;
     }
     case 'new': {
-      const folder = st.projectFolder();
-      openUrl(folder ? `claude://code/new?folder=${encodeURIComponent(folder)}` : 'claude://code/new');
-      showOk(i);
+      // The knob's pick, else the session you are looking at, else the chosen project, else home.
+      const here = cursorSession() || [...st.sessions.values()].find(s => s.focused);
+      const folder = (here && here.cwd) || st.projectFolder() || os.homedir();
+      act(`new session in ${folder}`, () => backend.newSession(folder));
       break;
     }
-    case 'approve': keys('^{ENTER}'); showOk(i); break;
-    case 'reject': keys(long ? '^a{BACKSPACE}' : '{ESC}'); showOk(i); break;
-    case 'stop': keys('{ESC}'); showOk(i); break;
-    // Press once to start talking. Press again to send, or hold to send with extra time
-    // for a long prompt's text to finish landing. The deck tracks whether dictation is
-    // running, because Claude does not tell us.
+    case 'approve': keys('enter'); break;
+    case 'reject': keys(long ? 'ctrl+u' : 'esc'); break;
+    case 'stop': keys('esc'); break;
+    case 'mode': keys('shift+tab'); break;        // normal -> accept edits -> plan
     case 'voice': {
-      if (!listening) {
-        keys('^d');                       // Ctrl+D starts dictation
-        listening = true;
-        log('voice listening');
-      } else {
-        keys('^d');                       // stop dictating
-        listening = false;
-        const cfg = loadConfig();
-        // Holding buys more time before Enter, for when the transcript is still catching up.
-        const wait = long
-          ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
-          : Number(cfg.voiceSendMs ?? 1000);
-        setTimeout(() => keys('{ENTER}'), wait);
-        log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
-      }
-      showOk(i);
-      draw();
+      if (!cfg.voiceCmd) { log('voice: set voiceCmd in config.json to use this button'); showAlert(i); break; }
+      act('voiceCmd', () => new Promise((resolve, reject) => {
+        const p = spawn('sh', ['-c', cfg.voiceCmd], { detached: true, stdio: 'ignore' });
+        p.on('error', reject);
+        p.on('spawn', () => { p.unref(); resolve(); });
+      }));
       break;
     }
-    case 'ship': type('push'); showOk(i); break;
-    case 'plan': type(long ? '/code-review' : '/plan'); showOk(i); break;
+    case 'ship': type(long ? '/code-review' : 'push'); break;
+    case 'compact': type(long ? cfg.clearCmd : '/compact'); break;
+    case 'handoff': {
+      if (!handoff.active() && handoff.finished()) { handoff.dismiss(); repaintAll(); break; }
+      const target = cursorSession() || handoffDue()[0];
+      if (!target) { log('handoff: no session over the warning threshold and none picked on the knob'); showAlert(i); break; }
+      cursor = null;
+      if (handoff.start(target, backend, cfg, log, draw)) showOk(i); else showAlert(i);
+      break;
+    }
+    case 'plan': type(long ? '/code-review' : '/plan'); break;
     case 'model': {
-      const cur = R.MODELS.indexOf(R.modelFamily(shownModel()));
-      applyModel(long ? 'opus' : R.MODELS[(cur + 1) % R.MODELS.length], i);
+      const models = cfg.models && cfg.models.length ? cfg.models : paths.DEFAULT_CONFIG.models;
+      modelSet = long ? models[0] : models[(models.indexOf(modelSet) + 1) % models.length];
+      log(`model -> ${modelSet}`);
+      type(`/model ${modelSet}`);
       break;
     }
     case 'next': {
+      if (long) { page = page ? 0 : 1; repaintAll(); break; } // Page's old job
       const list = st.needsMe();
       if (list.length) jump(list[0], i); else showOk(i);
       break;
     }
     case 'page':
-      if (long) cycleMode(); else page = page ? 0 : 1;
+      page = page ? 0 : 1;
       repaintAll();
       break;
     case 'project':
       if (long) st.clearProject(); else st.cycleProject();
       page = 0;
-      log(`project -> ${st.projectName() || 'all'} on ${activeName()}`);
+      log(`project -> ${st.projectName() || 'all'}`);
       repaintAll();
-      break;
-    case 'effort':
-      if (effortPick) applyEffort(i); else showOk(i);
       break;
     default: break;
   }
   setTimeout(refreshAndDraw, 50);
 }
 
-function onKnob(delta) {
-  const cur = R.EFFORTS.indexOf(effortPick || currentEffort());
-  const next = Math.max(0, Math.min(R.EFFORTS.length - 1, (cur === -1 ? 2 : cur) + Math.sign(delta)));
-  effortPick = R.EFFORTS[next] === currentEffort() ? null : R.EFFORTS[next];
-  effortPickAt = Date.now();
-  clearTimeout(effortTimer);
-  const ms = Number(loadConfig().effortApplyMs ?? 2000);
-  if (effortPick && ms > 0) effortTimer = setTimeout(() => { if (effortPick) applyEffort(); }, ms);
+// Sessions past the context warning, fullest first: what the Handoff key offers.
+function handoffDue() {
+  return [...st.sessions.values()].filter(s => s.ctx >= st.cfg.ctxWarn).sort((a, b) => b.ctx - a.ctx);
+}
+
+// The knob scrolls a highlight across the filled slots; pressing it jumps there.
+let cursor = null;   // slot number on this page, or null
+let cursorAt = 0;
+const cursorSession = () => (cursor === null ? null : st.slot(cursor + page * KM.slotsPerPage));
+function scroll(delta) {
+  const filled = [];
+  for (let s = 0; s < KM.slotsPerPage; s++) if (st.slot(s + page * KM.slotsPerPage)) filled.push(s);
+  if (!filled.length) return;
+  const at = filled.indexOf(cursor);
+  cursor = filled[at === -1 ? (delta > 0 ? 0 : filled.length - 1) : (at + Math.sign(delta) + filled.length) % filled.length];
+  cursorAt = Date.now();
+  draw();
+}
+function pickCursor() {
+  const s = cursorSession();
+  if (!s) return;
+  jump(s, KM.keys.find(k => k.slot === cursor).index);
+  cursor = null;
   draw();
 }
 
@@ -403,8 +330,21 @@ function wire(d) {
     log(`press ${where} -> ${k.action}${k.slot !== null ? ` #${k.slot + 1}` : ''}${held > KM.HOLD_MS ? ' HOLD' : ''} ${held}ms`);
     onPress(k, held);
   });
-  d.on('knob', onKnob);
-  d.on('knobPress', () => { if (effortPick) applyEffort(); });
+  d.on('knob', scroll);
+  d.on('knobPress', pickCursor);
+  // Console mode: MOD at init may switch some units; on others the user picks it on the
+  // knob. Either way the pad reports the switch and THEN blanks its own screen, so wait for that before waking, clearing and
+  // redrawing everything (drawing immediately gets wiped).
+  d.on('mode', m => {
+    if (m !== 2 || !deck) return;
+    log('pad entered Console mode; redrawing in 1s');
+    setTimeout(() => {
+      if (!deck) return;
+      deck.wake();
+      deck.clearAll();
+      repaintAll();
+    }, 1000);
+  });
   d.on('disconnected', () => {
     log('pad disconnected; waiting for it to come back');
     try { d.close(); } catch {}
@@ -424,7 +364,7 @@ async function connect() {
   try {
     const d = new Deck(protocol, log);
     wire(d);                 // before open, so no early event is missed
-    await d.open();          // sends MOD software mode, then wakes and clears the pad
+    await d.open();          // announces the host (CONNECT), then wakes and clears the pad
     deck = d;
     R.setKeySize(d.keyPx);   // brightness and the first clear happen inside open()
     repaintAll();
@@ -437,24 +377,10 @@ async function connect() {
 }
 
 // ---------- loops ----------
-// Remote Desktop in front switches the deck to that PC.
-let lastActive = 'local';
-setInterval(() => {
-  sendLocal({ op: 'fg' });
-  const now = activeName();
-  if (now !== lastActive) {
-    log(`deck source -> ${now} (${fgInfo.proc}: ${fgInfo.title})`);
-    lastActive = now;
-    page = 0;
-    repaintAll();
-    refreshAndDraw();
-  }
-}, 700);
-
 // Animation (working dots, blinking knob pick) and data refresh.
 setInterval(() => {
   tick++;
-  if (effortPick && Date.now() - effortPickAt > 15000) effortPick = null;
+  if (cursor !== null && Date.now() - cursorAt > 10000) cursor = null;
   draw();
 }, 600);
 setInterval(refreshAndDraw, 1500);
@@ -467,7 +393,6 @@ async function shutdown() {
       deck.close();
     }
   } catch {}
-  try { if (helper) helper.kill(); } catch {}
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

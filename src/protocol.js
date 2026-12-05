@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const R = require('./render');
+const { loadConfig } = require('./paths');
 
 // ---------- framing ----------
 // Every command is one output report: a 0x00 report ID, "CRT\0\0", the verb, then args,
@@ -58,17 +59,20 @@ const ID_ROUND_ALT = [0x30, 0x31];
 const ID_KNOB_PRESS_ALT = 0x35;
 const ID_KNOB_LEFT_ALT = 0x50;
 const ID_KNOB_RIGHT_ALT = 0x51;
+// Sent while the user scrolls the pad's own knob menu (where Console mode is picked). Not ours.
+const ID_KNOB_MENU = [0xaa, 0xbb, 0xcc];
 
 // ---------- config and the learned input map ----------
 function loadJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
-const CONFIG = loadJson(path.join(process.env.LOCALAPPDATA || '', 'ClaudeDeck', 'config.json')) || {};
+const CONFIG = loadConfig();
 // tools/learn.js writes this by watching you press every control. It beats any offset
 // copied from a sibling model, so it wins when present.
 const LEARNED = loadJson(path.join(__dirname, '..', 'reference', 'input-map.json'));
 
 const KEY_PX = Number(CONFIG.keyPx) || DEFAULT_KEY_PX;
+const MODE_BYTE = Number(CONFIG.modeByte ?? 0x33);
 
 // The three small screens on the top strip are image slots 16, 17 and 18. On this pad they
 // sit under the two round buttons and the knob: in calculator mode they showed *, / and a
@@ -95,9 +99,8 @@ function slotForKey(index) {
 // ---------- commands ----------
 const C = {
   // Mode byte. The vendor SDK disassembly says 0x31 + mode (0 keyboard, 1 calculator,
-  // 2 dock), and a second source says 0x30 + mode with dock = 3. Both land on 0x33, which
-  // made them look like they agreed. If 0x33 gives a calculator on your unit, the base is
-  // different: run tools/modesweep.js and set "modeByte" in config.json.
+  // 2 dock), and a second source says 0x30 + mode with dock = 3. Both land on 0x33.
+  // Override with "modeByte" in config.json.
   mode: byteVal => cmd(ascii('MOD'), 0x00, 0x00, byteVal),
   wake: () => cmd(ascii('DIS')),
   sleep: () => cmd(ascii('HAN')),
@@ -112,27 +115,21 @@ const C = {
     (len >>> 24) & 0xff, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff, slot),
 };
 
-// Dock mode: the host owns the screens and key presses arrive on the vendor channel.
-// In keyboard or calculator mode the firmware draws its own faces and ignores our images.
-const MODE_DOCK = 0x33;
-const MODE_BYTE = Number.isInteger(CONFIG.modeByte) ? CONFIG.modeByte : MODE_DOCK;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ORDER MATTERS, and it cost a long afternoon to find out.
-//
-// The pad ignores MOD until the host has announced itself with CONNECT. Send MOD first and
-// it is silently dropped: the pad stays in its idle calculator face, accepts every write,
-// draws nothing, and reports no key presses. Brightness still works the whole time, which
-// makes it look like the mode byte is wrong when the byte was right all along.
-//
-// Proven on the hardware: CONNECT, pause, MOD 0x33, pause, then wake/bright/clear/commit.
-// The pauses are not superstition; without them the mode switch does not take.
+// Two ways into Console mode, and init covers both:
+//  - MOD 0x33 (config modeByte). Upstream reports it switches their unit.
+//  - The knob menu (press+hold+rotate). On the 5548:1002 unit tested on Linux (Dec 2026) the
+//    firmware ignores MOD 0x31-0x35 in every direction, and the menu only offers Console
+//    while CONNECT heartbeats run. Sending MOD there is harmless.
+// main.js redraws when the pad reports Console mode (control 0x23, state 0x02). In keyboard
+// or calculator mode the firmware draws its own faces and ignores our images.
 async function init(deck) {
   await sleep(150);
-  deck.send(C.keepAlive());          // announce the host FIRST
+  deck.send(C.keepAlive());          // announce the host so the knob menu offers Console
   await sleep(300);
   deck.send(C.keepAlive());
-  deck.send(C.mode(MODE_BYTE));      // only now will this be honoured
+  deck.send(C.mode(MODE_BYTE));
   await sleep(300);
   deck.send(C.wake());
   deck.send(C.brightness(Number(CONFIG.brightness ?? 60)));
@@ -207,7 +204,7 @@ function decode(buf) {
   const id = buf[idOff];
   const down = buf[stOff] !== 0;
 
-  if (id === ID_NO_KEY || id === ID_WRITE_ACK) return []; // not a button
+  if (id === ID_NO_KEY || id === ID_WRITE_ACK || ID_KNOB_MENU.includes(id)) return []; // not a button
 
   // A learned map wins: it was measured on this exact pad.
   if (LEARNED && Array.isArray(LEARNED.controls)) {
@@ -228,6 +225,8 @@ function decode(buf) {
   // Gating it was a real bug: the knob would have looked dead with no error anywhere.
   if (id === ID_KNOB_LEFT || id === ID_KNOB_LEFT_ALT) return [{ type: 'knob', delta: -1 }];
   if (id === ID_KNOB_RIGHT || id === ID_KNOB_RIGHT_ALT) return [{ type: 'knob', delta: 1 }];
+  // 0x23 state 0x02 is the pad reporting the knob menu switched it into Console mode.
+  if (id === ID_KNOB_PRESS && buf[stOff] === 0x02) return [{ type: 'mode', mode: 2 }];
   if (id === ID_KNOB_PRESS || id === ID_KNOB_PRESS_ALT) return [{ type: 'knob', delta: 0, down }];
 
   return [{ type: 'unknown', id, down }];

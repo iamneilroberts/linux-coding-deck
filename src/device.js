@@ -57,12 +57,7 @@ class Deck extends EventEmitter {
     this.dev = new HID.HID(entry.path);
     this.info = entry;
     this.closed = false;
-    this.dev.on('data', buf => this._onReport(Buffer.from(buf)));
-    this.dev.on('error', err => {
-      if (this.closed) return;
-      this.log(`device error: ${err.message}`);
-      this.emit('disconnected', err);
-    });
+    this._startReading();
     this.log(`opened ${entry.path} (usagePage ${hex(entry.usagePage)})`);
 
     // The pad boots in keyboard mode and reports nothing here until init switches it.
@@ -72,8 +67,29 @@ class Deck extends EventEmitter {
     return this;
   }
 
+  // Poll with readTimeout(0) on the main thread instead of node-hid's 'data' events: those run
+  // a libuv worker inside hid_read_timeout, and HID.close() frees the handle under it (SIGSEGV).
+  // Only a failed read means the pad is gone; an error in an event handler is not caught here.
+  _startReading() {
+    this.readTimer = setInterval(() => {
+      while (this.dev) {
+        let b;
+        try { b = this.dev.readTimeout(0); } catch (err) {
+          clearInterval(this.readTimer);
+          if (this.closed) return;
+          this.log(`device error: ${err.message}`);
+          this.emit('disconnected', err);
+          return;
+        }
+        if (!b.length) return;
+        this._onReport(Buffer.from(b));
+      }
+    }, 5);
+  }
+
   close() {
     this.closed = true;
+    clearInterval(this.readTimer);
     clearInterval(this.keepAliveTimer);
     this.keepAliveTimer = null;
     try { this.dev && this.dev.close(); } catch {}
@@ -155,6 +171,8 @@ class Deck extends EventEmitter {
       } else if (ev.type === 'knob') {
         if (ev.delta) this.emit('knob', ev.delta);
         else if (ev.down) this.emit('knobPress');
+      } else if (ev.type === 'mode') {
+        this.emit('mode', ev.mode);
       }
     }
     this.emit('report', buf);

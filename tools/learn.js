@@ -43,12 +43,17 @@ let bucket = [];
 let onQuiet = null;
 let quietTimer = null;
 
-dev.on('data', d => {
-  bucket.push(Buffer.from(d));
-  clearTimeout(quietTimer);
-  quietTimer = setTimeout(() => { if (onQuiet) { const f = onQuiet; onQuiet = null; f(); } }, SETTLE_MS);
-});
-dev.on('error', e => { console.error(`\ndevice error: ${e.message}`); process.exit(1); });
+// Poll instead of node-hid 'data' events: those run a worker thread that dev.close() frees
+// under it (SIGSEGV on exit). Same approach as src/device.js.
+const reader = setInterval(() => {
+  try {
+    for (let d; (d = dev.readTimeout(0)).length;) {
+      bucket.push(Buffer.from(d));
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => { if (onQuiet) { const f = onQuiet; onQuiet = null; f(); } }, SETTLE_MS);
+    }
+  } catch (e) { console.error(`\ndevice error: ${e.message}`); process.exit(1); }
+}, 5);
 
 // Wait for at least one report, then for things to go quiet.
 function capture(timeoutMs = 20000) {
@@ -126,6 +131,7 @@ function findStateByte(samples) {
   const knobPress = await step('knob: press it (skip if it does not click)');
 
   rl.close();
+  clearInterval(reader);
   try { dev.close(); } catch {}
 
   if (!samples.length) {

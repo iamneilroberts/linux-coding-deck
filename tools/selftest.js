@@ -63,8 +63,8 @@ function numberFace(n, row, col) {
   deck.on('knob', d => log(`  <- knob ${d > 0 ? 'right' : 'left'}`));
   deck.on('knobPress', () => log('  <- knob press'));
 
-  log('opening and sending MOD software mode...');
-  log('(the pad boots in keyboard mode and says nothing here until this lands)');
+  log('opening: CONNECT, MOD, wake, brightness, clear...');
+  log('(the pad says nothing here until it is in Console mode)');
   await deck.open();
   if (modeByte !== null) {
     log(`overriding MOD byte to 0x${modeByte.toString(16).toUpperCase()}`);
@@ -73,7 +73,7 @@ function numberFace(n, row, col) {
     deck.wake();
     await deck.clearAll();
   }
-  log('init sent: MOD, DIS, LIG, CLE all, STP, CONNECT');
+  log('init sent: CONNECT, CONNECT, MOD, DIS, LIG, CLE all, STP, CONNECT');
   await sleep(600);
 
   // The vendor parses this as "<model>.<major>.<patch>", e.g. N3.02.013. If it comes back
@@ -92,31 +92,40 @@ function numberFace(n, row, col) {
 
   if (!safe) {
     R.setKeySize(keyPx);
+    const drawGrid = () => {
+      for (let i = 0; i < protocol.keyCount; i++) {
+        const row = Math.floor(i / protocol.cols);
+        const col = i % protocol.cols;
+        const img = protocol.encodeImage(numberFace(i + 1, row, col));
+        deck.setKeyImage(i, img);
+        if (i === 0) log(`  key 1 -> slot ${protocol.slotForKey(0)}, ${img.length} bytes of JPEG`);
+      }
+    };
     log(`drawing a numbered grid at ${keyPx}px per key...`);
-    for (let i = 0; i < protocol.keyCount; i++) {
-      const row = Math.floor(i / protocol.cols);
-      const col = i % protocol.cols;
-      const img = protocol.encodeImage(numberFace(i + 1, row, col));
-      deck.setKeyImage(i, img);
-      if (i === 0) log(`  key 1 -> slot ${protocol.slotForKey(0)}, ${img.length} bytes of JPEG`);
-    }
-    await deck.clearKey(protocol.keyCount - 1) && null; // flush the queue
+    drawGrid();
     await sleep(1500);
     log('grid sent');
+    // Picking Console on the knob blanks the pad about now; wait, then draw again.
+    deck.on('mode', m => {
+      if (m !== 2) return;
+      log('  <- pad entered Console mode; redrawing the grid in 1 s');
+      setTimeout(() => { deck.wake(); deck.clearAll(); drawGrid(); }, 1000);
+    });
     console.log('');
   }
 
-  log('listening for 12 s. PRESS SOME KEYS and turn the knob.');
-  await sleep(12000);
+  log('listening for 30 s. PRESS SOME KEYS and turn the knob.');
+  log('No grid? Press and hold the knob, rotate to Console mode (blank screen), release.');
+  await sleep(30000);
 
   console.log('');
   console.log(`  input reports seen : ${reports}`);
   console.log(`  write acks (id 255): ${acks}`);
   console.log('');
   if (reports === 0) {
-    console.log('  No input at all. Either nothing was pressed, or MOD software mode did not take.');
+    console.log('  No input at all. Either nothing was pressed, or the pad is not in Console mode.');
     console.log('  If you pressed keys and they typed characters somewhere instead, the pad is');
-    console.log('  still in keyboard mode and MOD needs looking at.');
+    console.log('  still in keyboard mode: see below.');
   } else {
     console.log('  The pad is talking on the vendor channel. Input decoding works.');
   }
@@ -126,6 +135,10 @@ function numberFace(n, row, col) {
   console.log('                                     no -> it needs the flipped-row scheme');
   console.log(`    - does each number fill its key? yes -> ${keyPx}px is right`);
   console.log('                                     too small / cropped -> try --size 96 or --size 112');
+  console.log('');
+  console.log('  NO GRID AT ALL? The pad is not in Console mode (some units ignore MOD). Run this');
+  console.log('  again and, while it runs, pick Console on the pad itself: press and hold the knob,');
+  console.log('  turn it to Console, release.');
   console.log('');
 
   deck.close();

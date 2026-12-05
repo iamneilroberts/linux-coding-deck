@@ -1,13 +1,17 @@
 {
-  "name": "vibe-controller",
-  "version": "1.0.0",
+  "name": "linux-coding-deck",
+  "version": "0.1.0",
   "private": true,
-  "description": "Claude Deck for the VSD N1 stream controller, over raw USB HID. No vendor software.",
+  "description": "Linux control deck for coding-agent sessions (herdr, tmux, any terminal) on the VSD N1 pad (USB 5548:1002), over raw USB HID. No vendor software.",
   "main": "src/main.js",
   "scripts": {
     "start": "node src/main.js",
-    "probe": "node tools/probe.js",
+    "test": "node --test",
+    "selftest": "node tools/selftest.js",
     "faces": "node tools/faces.js"
+  },
+  "engines": {
+    "node": ">=20"
   },
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",

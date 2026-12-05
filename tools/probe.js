@@ -68,13 +68,26 @@ function summarise(buf, prev) {
     .join(' ') + (interesting.length > 40 ? `  ... +${interesting.length - 40} more` : '');
 }
 
+// Poll instead of node-hid 'data' events: those run a worker thread that dev.close() frees
+// under it (SIGSEGV on exit). Same approach as src/device.js. Returns the timer to clear.
+function poll(dev, fn) {
+  const timer = setInterval(() => {
+    try { for (let b; (b = dev.readTimeout(0)).length;) fn(b); } catch (e) {
+      clearInterval(timer);
+      console.error(`device error: ${e.message}`);
+      process.exit(1);
+    }
+  }, 5);
+  return timer;
+}
+
 function watch(showAscii) {
   const dev = openVendor();
   let prev = null;
   let n = 0;
   console.log('Watching input reports. Press each key, the 2 round buttons, then turn and press the knob.');
   console.log('A * marks a byte that changed since the report before it. Ctrl+C to stop.\n');
-  dev.on('data', data => {
+  const timer = poll(dev, data => {
     const buf = Buffer.from(data);
     n++;
     const stamp = new Date().toISOString().slice(11, 23);
@@ -85,8 +98,7 @@ function watch(showAscii) {
     }
     prev = buf;
   });
-  dev.on('error', e => { console.error(`device error: ${e.message}`); process.exit(1); });
-  process.on('SIGINT', () => { try { dev.close(); } catch {} process.exit(0); });
+  process.on('SIGINT', () => { clearInterval(timer); try { dev.close(); } catch {} process.exit(0); });
 }
 
 function send(hexArgs) {
@@ -100,14 +112,13 @@ function send(hexArgs) {
   console.log(`Writing ${bytes.length} byte(s) in a ${OUT}-byte report:`);
   console.log('  ' + bytes.map(hex2).join(' '));
   let replied = false;
-  dev.on('data', d => {
+  const timer = poll(dev, d => {
     replied = true;
     const b = Buffer.from(d);
     console.log(`\nReply len=${b.length}`);
     console.log('  ' + summarise(b, null));
     console.log('  ascii: ' + b.toString('latin1').replace(/[^\x20-\x7e]/g, '.').slice(0, 120));
   });
-  dev.on('error', e => console.error(`device error: ${e.message}`));
   try {
     dev.write(buf);
     console.log('\nWrite accepted by the driver.');
@@ -118,6 +129,7 @@ function send(hexArgs) {
   }
   setTimeout(() => {
     if (!replied) console.log('\nNo reply within 1.5 s. That is normal for commands that do not answer.');
+    clearInterval(timer);
     try { dev.close(); } catch {}
     process.exit(0);
   }, 1500);
