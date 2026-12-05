@@ -1,119 +1,77 @@
 # VSD N1 protocol notes
 
-Working notes while building `src/protocol.js`. Two kinds of evidence are kept apart:
-what the hardware itself told us, and what the vendor's own library hints at.
+Byte-level notes for the VSD N1 / Stream Dock N1 (USB `5548:1002`), used to build `src/protocol.js`. The first sections come from the upstream Windows project ([DandanITman/UltimateVibeController](https://github.com/DandanITman/UltimateVibeController)) and are kept where they still hold. Section 5 records what was found on a real unit under Linux, and says where that differs from upstream. Where the two disagree, both are given and attributed.
 
-## 1. Measured on the real device (trustworthy)
+Evidence is kept apart: what the hardware told us, what the vendor's own library hints at, and what other drivers do.
+
+## 1. Measured on the real device
 
 | | |
 |---|---|
 | USB | `5548:1002`, bcdDevice `0x0002` (each pad has its own serial) |
 | USB product string | `HOTSPOTEKUSB HID DEMO` |
 | Control channel | interface 0, HID usage page `0xFFA0`, usage `0x0001` |
-| Second interface | keyboard + consumer control collections (not used by us) |
+| Second interface | keyboard + consumer control collections (the pad's own Numpad and Calculator modes type through it) |
 | Output report | **1024 bytes** |
 | Input report | **512 bytes** |
-| Feature reports | not supported (the vendor app's own call returned -1) |
+| Feature reports | not supported |
 | Exclusive open | works from Node via `node-hid`, verified |
 | Idle traffic | none; the pad sends nothing until you touch it |
 
-Layout, from the old deck's working VSD Craft profile: **15 LCD keys in 3 columns x 5 rows**,
-2 round buttons above the grid, 1 rotary knob.
-
-The vendor app logged these for this pad:
-
-```
-hid_get_input_report_lenght()   ->  512
-hid_get_output_report_lenght()  -> 1024
-hid_get_feature_report_lenght() ->   -1
-```
+Layout: **15 LCD keys in 3 columns x 5 rows**, 3 small screens in a strip above the grid, 2 round buttons, 1 rotary knob (the knob also presses).
 
 ## 2. From the vendor's own library
 
-Mined from `SDLibrary1.pdb` (shipped with VSD Craft, full debug symbols) and
-`SDLibrary1.dll`. These are **function and field names**, so they prove which operations
-exist and roughly how an image upload is sequenced. They do **not** give the byte values.
-
-### Command builders found
+From symbols in the vendor's closed transport library. These are **function names**, so they show which operations exist and roughly how an upload is sequenced. They do not give byte values.
 
 | Symbol | Almost certainly |
 |---|---|
-| `sendPicSizeCommand`, `getLogoSizeCommand`, `sendLogoSizeCommand` | announce an image and its byte length before the pixel data |
+| `sendPicSizeCommand`, `sendLogoSizeCommand` | announce an image and its byte length before the pixel data |
 | `sendPixmapEndCommand` | end of pixel data for one image |
-| `getFinishCommand`, `getUploadFinishedCommand`, `addFinishCommand` | commit, makes the image appear |
-| `getClearCommand`, `sendClearCommand`, `addClearCommand` | clear one key |
-| `getClearAllCommand`, `sendClearAllCommand`, `addClearAllCommand` | clear every key |
+| `getFinishCommand`, `getUploadFinishedCommand` | commit; makes the image appear |
+| `getClearCommand`, `getClearAllCommand` | clear one key, clear every key |
 | `addLampControlCommand` | brightness / backlight |
-| `sendChangeDirectionCommand` | rotation (the config had `RotationAngle`) |
+| `sendChangeDirectionCommand` | rotation |
 | `sendDisconnectCommand` | clean shutdown |
 | `addKeyboardDownCommand`, `addKeyboardUpCommand` | the pad's own keyboard passthrough |
-| `getCopyCommand`, `getPasteCommand` | copy/paste of key faces |
-| `sendBLEFCommand`, `getQUCMDCommand`, `addQUCMDCommand` | `BLEF` and `QUCMD` are literal tags |
+| `sendBLEFCommand`, `getQUCMDCommand` | `BLEF` and `QUCMD` are literal tags |
 | `addModeChangedCommand` | device mode switch |
 
-So one key image is a **three-phase upload**: announce size → stream pixel data in chunks →
-commit. That matches the other drivers in this family.
+One key image is therefore a three-phase upload: announce size, stream pixel data in chunks, commit. The library also keeps a per-model table of key count and image size (`keyCount`, `iconSize`, `DefaultResolution`), so those must not be copied from a sibling model.
 
-### Other useful names
+## 3. The wire format
 
-`keyCount`, `iconSize`, `productType`, `deviceType`, `DefaultResolution` — the library keeps a
-per-model table of key count and key image size, so those differ by model and must not be
-hardcoded from a sibling device.
+Implemented in `src/protocol.js`. Best evidence: the vendor's `StreamDock-Device-SDK` (`streamdockN1.cpp`, `StreamDockN1.py`) plus a disassembly of its `libtransport.so`, cross-checked against four community drivers on the same vendor ID.
 
-`getHidInputReport`, `getInputReport`, `getFeatureReport`, `getHidFeatureReport`,
-`getCurrentKey`, `getDeviceKeys`, `getDeviceBrightness`, `getCurrentBrightness`,
-`getFirmwareVersion`, `getHardwareFirmwareVersion`, `getDeviceSerialNumber`,
-`getImageByteArrayDataFormat`.
-
-`getImageByteArrayDataFormat` implies the image format is a parameter, not fixed, so the
-format likely varies by model too.
-
-### Dead end worth recording
-
-Grepping the DLL for ASCII tags like `CRT` only matched MSVC linker sections
-(`.CRT$XCA`, `.CRT$XCU` …), and `ACK` only matched Chinese log strings. The command bytes
-are built in code, not stored as plain strings, so they cannot be grepped out of the binary.
-`BLEF` and `QUCMD` are the exceptions and do appear as literal tags.
-
-## 3. The wire format (settled)
-
-Implemented in `src/protocol.js`. Best evidence is the vendor's own `StreamDock-Device-SDK`
-(`streamdockN1.cpp`, `StreamDockN1.py`) plus a disassembly of their closed `libtransport.so`.
-Cross-checked against four independent community drivers on the same vendor ID.
-
-**No published source names `5548:1002`.** The vendor's own device table lists `5548:1000`
-as the VSDinside M18 and nothing at `1002`, so their factory would refuse this pad outright.
-It is treated as an N1 because the report sizes (513/1025), 15 LCD keys, 2 round buttons and
-1 knob match `StreamDockN1` and nothing else.
+No published source names `5548:1002`. The vendor's device table lists `5548:1000` as the VSDinside M18 and nothing at `1002`. The pad is treated as an N1 because the report sizes (513/1025 with the report ID), 15 LCD keys, 2 round buttons and 1 knob match `StreamDockN1` and nothing else.
 
 ### Framing
-Every write is `[0x00 report ID] + payload + zero padding`, **1025 bytes total**. Short
-reports are silently ignored by the firmware.
+
+Every write is `[0x00 report ID] + payload + zero padding`, **1025 bytes total**. Short reports are silently ignored by the firmware.
 
 ### Commands (payload, before padding)
 
-| Command | Bytes |
-|---|---|
-| Dock mode | `43 52 54 00 00 4D 4F 44 00 00 33` (`MOD`, `0x31+2`) |
-| Wake | `43 52 54 00 00 44 49 53` (`DIS`) |
-| Sleep | `43 52 54 00 00 48 41 4E` (`HAN`) |
-| Brightness | `43 52 54 00 00 4C 49 47 00 00 <0-100>` (`LIG`, value at offset 10) |
-| Clear | `43 52 54 00 00 43 4C 45 00 00 00 <slot>` (`CLE`, slot at offset 11, `FF` = all) |
-| Commit | `43 52 54 00 00 53 54 50` (`STP`) |
-| Keep-alive | `43 52 54 00 00 43 4F 4E 4E 45 43 54` (`CONNECT`) |
-| Image header | `43 52 54 00 00 42 41 54 <len BE32> <slot>` (`BAT`) |
-| Goodbye | `43 52 54 00 00 43 4C 45 00 00 44 43` |
+Every payload starts with `43 52 54 00 00` (`CRT\0\0`).
 
-Brightness writes offset 10, clear writes offset 11. Not a typo; confirmed in both
-disassemblies.
+| Command | Bytes after the prefix |
+|---|---|
+| Mode | `4D 4F 44 00 00 <byte>` (`MOD`; see section 5) |
+| Wake | `44 49 53` (`DIS`) |
+| Sleep | `48 41 4E` (`HAN`) |
+| Brightness | `4C 49 47 00 00 <0-100>` (`LIG`, value at offset 10 of the payload) |
+| Clear | `43 4C 45 00 00 00 <slot>` (`CLE`, slot at offset 11, `FF` = all) |
+| Commit | `53 54 50` (`STP`) |
+| Keep-alive | `43 4F 4E 4E 45 43 54` (`CONNECT`) |
+| Image header | `42 41 54 <len BE32> <slot>` (`BAT`) |
+| Goodbye | `43 4C 45 00 00 44 43` |
+
+Brightness writes offset 10, clear writes offset 11. Not a typo; confirmed in both disassemblies.
 
 ### Images
-96x96 baseline JPEG, RGB, **no rotation, no flip**, at or under 9000 bytes. Header, then
-headerless 1024-byte chunks, then `STP`. Nothing appears until the commit.
 
-Key slots are **1-based row-major from the top-left**, 1..15, with no off-by-one: the N1
-does not override `getImageKeyValue()`. Slots 16-18 are second screens, two of which sit
-under the round buttons. We do not draw those yet.
+96x96 baseline JPEG, RGB, **no rotation, no flip**, at or under 9000 bytes (the app lowers JPEG quality until it fits). Header, then headerless 1024-byte chunks, then `STP`. Nothing appears until the commit.
+
+Key slots are **1-based row-major from the top-left**, 1..15; the N1 does not override `getImageKeyValue()`. Slots 16-18 are the three strip screens (80x80 per the vendor SDK; its skin path says 64x64).
 
 ### Input (512 bytes, no report ID byte)
 
@@ -127,64 +85,27 @@ under the round buttons. We do not draw those yet.
 | Control id | What |
 |---|---|
 | `0x01`-`0x0F` | LCD keys 1-15 |
-| `0x1E`, `0x1F` | the two round buttons |
+| `0x1E`, `0x1F` | the two round buttons (upstream; not re-checked on the Linux unit; which is physically left is unprobed) |
 | `0x23` | knob press |
 | `0x32` / `0x33` | knob turn left / right |
 | `0x00` | filler, ignore |
 | `0xFF` | write acknowledgement, ignore |
 
-**The trap:** for a knob turn, byte 10 is **always `0x00`**. Decoding that as "not pressed"
-makes the knob silently dead. One report per detent, no step count, so velocity means
-counting reports.
+**The trap:** for a knob turn, byte 10 is **always `0x00`**. Decoding that as "not pressed" makes the knob silently dead. One report per detent, no step count.
 
-Companion's `N1.ts` lists the control ids in decimal (30, 31, 35, 50, 51), which looks like
-a missing `0x` but is correct: 30 decimal is `0x1E`. `protocol.js` accepts both those and
-the sibling models' `0x30`/`0x31`/`0x35`/`0x50`/`0x51`; the two sets do not overlap.
+Companion's `N1.ts` lists the control ids in decimal (30, 31, 35, 50, 51); 30 decimal is `0x1E`, so that is correct. `protocol.js` accepts both those and the sibling models' `0x30`/`0x31`/`0x35`/`0x50`/`0x51`; the two sets do not overlap.
 
 ### Do not touch
-`LOG` writes the boot logo **to ROM** and the vendor's own comment says bad data may brick
-the device. `M_V` page switching looks copy-pasted from another product. Neither is used.
 
-## 3b. Seen on the actual hardware (photo, 27 Nov)
+`LOG` writes the boot logo **to ROM** and the vendor's own comment says bad data may brick the device. `M_V` page switching looks copy-pasted from another product. Neither is used.
 
-The pad booted into its **calculator** face: `Num + -` / `7 8 9` / `4 5 6` / `1 2 3` /
-`0 . Enter`, with `*` and `/` on the top strip. So:
+## 4. Modes, the init order, and what upstream found
 
-- **`MOD` byte `0x33` is CALCULATOR mode, not dock.** Both published sources are wrong for
-  this unit, and they only looked like they agreed because `0x30+3` and `0x31+2` both give
-  `0x33`. That shifts the table up by one, so dock is most likely **`0x34`**.
-- In calculator mode the firmware owns the screens and silently ignores `BAT`. Every write
-  is accepted and nothing appears, which is exactly what we saw.
-- It also explains the zero input reports: in calculator mode presses go out as keystrokes
-  on interface 1, not as reports on the vendor channel.
+The pad has modes. Upstream's unit booted showing its Calculator face (`Num + -` / `7 8 9` / `4 5 6` / `1 2 3` / `0 . Enter`, with `*` and `/` on the strip). In Calculator and Numpad modes the firmware owns the screens and ignores `BAT`, and key presses go out as keystrokes on interface 1, not as reports on the vendor channel. That explains "every write accepted, nothing drawn, no input reports".
 
-**The pad has 18 screens, not 15.** A strip of three small displays sits above the grid
-(showing `*`, `/` and a brightness icon in calculator mode). Those are slots 16-18. The two
-round buttons are plain physical buttons with no screens, labelled X and division on the case.
+**Brightness (`LIG`) works in every mode**, so it cannot tell you whether the mode is right.
 
-The main grid is confirmed **3 wide x 5 tall, row-major**, which matches the calculator's
-own number layout.
-
-## 3c. THE INIT ORDER (the thing that cost a whole afternoon)
-
-**`CONNECT` must be sent before `MOD`, with pauses.** Nothing else unlocks the screens.
-
-The pad ignores a mode switch until the host has announced itself. Send `MOD` first and it
-is silently dropped. The pad then:
-
-- stays on its built-in calculator face
-- accepts every write without error
-- draws nothing from `BAT`
-- ignores `CLE`
-- reports no key presses on the vendor channel
-- **but still obeys `LIG`**, so the backlight responds perfectly
-
-That last point is what makes this so hard to diagnose: brightness working "proves" the
-framing is right and the pad is listening, which sends you hunting for a wrong mode byte.
-Ten different `MOD` values were tried and none worked, because the byte was never the
-problem. `0x33` was correct from the very first attempt.
-
-Proven working order:
+Upstream reports that `CONNECT` must be sent before `MOD`, with pauses, and that `MOD 0x33` then switches the pad into the mode the app draws on. Their working order:
 
 ```
 sleep 150 ms
@@ -197,40 +118,57 @@ DIS, LIG <pct>, CLE 0xFF
 sleep 200 ms
 STP
 sleep 300 ms
-CONNECT          (then every 2 s forever)
+CONNECT          (then every 2 s)
 ```
 
-The pauses matter. Without them the mode switch does not take.
+The vendor SDK starts its heartbeat before calling `switchMode`, which matches. One community driver says `CONNECT` "takes the device out of its idle demo mode".
 
-This also explains the vendor SDK's startup, which looked like an odd detail at the time:
-it sleeps 100 ms and starts its heartbeat thread *before* calling `switchMode`. That
-ordering is not incidental, it is load-bearing. And one community driver says flatly that
-`CONNECT` "takes the device out of its idle demo mode" — the calculator **is** that demo
-mode. Both clues were in the research from the start and were read as "keep-alive" rather
-than "unlock".
+Diagnosis order for any of this: does `LIG` change the backlight (framing); do key presses arrive on the vendor channel (mode); only then worry about image bytes.
 
-### Diagnosis order for anything like this, in future
+## 5. Linux findings
 
-1. Does `LIG` change the backlight? Separates framing from everything else.
-2. Do key presses arrive on the vendor channel? Separates mode from drawing.
-3. Only then worry about image bytes.
+Found on one real unit (USB `5548:1002`, `lsusb` product `HOTSPOTEKUSB HID DEMO`) on Linux in December 2026.
 
-## 4. Still unconfirmed (needs eyes on the pad)
+### Mode selection: the MOD command did nothing
 
-- **Key pixel size.** 96 is the vendor SDK's N1 value, but third-party drivers say 100, and
-  no source covers `5548:1002`. Wrong size shows as cropped or undersized art, not failure.
-- **Slot numbering.** Identity is expected. If "1" lands bottom-left, the M18-style
-  row flip applies instead: set `"slotScheme": "flip-rows"` in config.
-- **Which round button is `0x1E`.** One press answers it.
-- **What slot 18 draws on.** Three second screens, two round buttons.
+- **On the unit tested on Linux**, the firmware ignored `MOD`. Bytes `0x31` through `0x35` were tried, both into and out of Console mode, with no effect. **Upstream reports** `MOD 0x33` works on theirs. `src/protocol.js` still sends it at startup (`modeByte`, default `0x33`), which is harmless where it is ignored.
+- Mode is changed from the pad's own knob menu: press and hold the knob and rotate. The modes are Numpad, Calculator and Console. Console is only offered while a host is sending `CONNECT` heartbeats. This is consistent with upstream's "CONNECT unlocks it" observation, but on this unit the host cannot make the switch itself.
+- In Console mode with no host drawing, the pad shows a blank screen or a "VSD Inside" logo.
+- In Numpad mode the pad types digits into whichever window has focus, as a keyboard.
 
-## 4. How to confirm anything on the hardware
+### What the pad reports in Console mode
 
-```powershell
+| Report | Meaning |
+|---|---|
+| ids `0x01`-`0x0F`, state `01` / `00` | keys down / up |
+| ids `0x32` / `0x33`, state always `00` | knob left / right (confirms upstream's trap) |
+| id `0x23`, state `0x02` | the user just picked Console mode in the knob menu |
+| ids `0xAA`, `0xBB`, `0xCC` | sent while scrolling the knob menu; ignored |
+| an `ACK` report echoing `LIG` | acknowledgement of a brightness write, in every mode |
+
+After the `0x23` / `0x02` report the pad blanks its own screen. Drawing immediately is wiped, so the app waits 1 s, then sends wake (`DIS`), clear-all, and repaints every key and strip screen.
+
+### Reading input on Linux
+
+node-hid's `'data'` event reader runs a worker thread inside `hid_read_timeout`. On Linux hidraw, `HID.close()` frees the handle while that thread still uses it, and the process segfaults. The app polls `readTimeout(0)` from the main thread every 5 ms instead.
+
+### Permissions
+
+hidraw nodes need permission for your user. Most distributions need a udev rule; `udev/70-coding-deck.rules` tags the pad with `uaccess`. On the development machine the permissions were already open, so the rule has not been checked here.
+
+## 6. Still unconfirmed
+
+- **Key pixel size.** 96 is the vendor SDK's N1 value, but third-party drivers say 100. A wrong size shows as cropped or undersized art, not failure. Set `keyPx` in config.
+- **Slot numbering.** Identity is expected. If "1" lands bottom-left, set `"slotScheme": "flip-rows"`.
+- **Which round button is `0x1E`.**
+- Whether the pad keeps Console mode across unplugging or power loss.
+
+## 7. How to confirm anything on the hardware
+
+```bash
 node tools/probe.js            # list the pad's HID interfaces
 node tools/probe.js watch      # dump input reports, changed bytes marked with *
-node tools/probe.js send 43 52 54 00 00   # write one raw output report
+node tools/probe.js send 43 52 54 00 00 44 49 53   # write one raw output report (DIS, wake)
 ```
 
-`watch` is how the key, button and knob offsets get pinned down: press each control in turn
-and read off which byte moved. Do that before trusting any offset taken from a sibling model.
+`watch` is how the key, button and knob offsets get pinned down: press each control in turn and read off which byte moved. Do that before trusting any offset taken from a sibling model. `node tools/learn.js` automates it and writes `reference/input-map.json`, which `protocol.js` prefers over built-in offsets.

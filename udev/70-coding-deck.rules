@@ -1,0 +1,4 @@
+# Lets the logged-in user open the VSD N1 pad (USB 5548:1002) through hidraw without root.
+# Install: sudo cp udev/70-coding-deck.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+# Then unplug and replug the pad.
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="5548", ATTRS{idProduct}=="1002", TAG+="uaccess"
