@@ -6,7 +6,7 @@
 //   protocol.js  the byte layouts (the only file that cares about the wire format)
 //   keymap.js    which physical key does what
 //   backends/    where sessions come from and where keys go: herdr, tmux or any terminal
-//   store.js     sticky slots, pages, projects, who needs you, from the backend's snapshot
+//   store.js     slots, pages, projects, who needs you, from the backend's snapshot
 //   render.js    draws each key face and rasterises it
 //   handoff.js   the Handoff key's /handoff -> /clear -> /pickup run
 const fs = require('node:fs');
@@ -297,19 +297,25 @@ function handoffDue() {
 // The knob scrolls a highlight across the filled slots; pressing it jumps there.
 let cursor = null;   // slot number on this page, or null
 let cursorAt = 0;
+let cursorKey = null; // the session ringed, so the ring is dropped if slots move under it
 const cursorSession = () => (cursor === null ? null : st.slot(cursor + page * KM.slotsPerPage));
 function scroll(delta) {
   const filled = [];
   for (let s = 0; s < KM.slotsPerPage; s++) if (st.slot(s + page * KM.slotsPerPage)) filled.push(s);
-  if (!filled.length) return;
+  if (!filled.length) { log('knob: no filled slots on this page'); return; }
   const at = filled.indexOf(cursor);
-  cursor = filled[at === -1 ? (delta > 0 ? 0 : filled.length - 1) : (at + Math.sign(delta) + filled.length) % filled.length];
+  // The first turn picks an end; after that the ring stops at the ends instead of wrapping.
+  const to = at === -1 ? (delta > 0 ? 0 : filled.length - 1) : at + Math.sign(delta);
+  cursor = filled[Math.max(0, Math.min(filled.length - 1, to))];
   cursorAt = Date.now();
+  cursorKey = cursorSession().key;
+  log(`knob ${delta > 0 ? 'right' : 'left'} -> slot #${cursor + 1}`);
   draw();
 }
 function pickCursor() {
   const s = cursorSession();
-  if (!s) return;
+  if (!s) { log('knob press: no slot picked'); return; }
+  log(`knob press -> slot #${cursor + 1}`);
   jump(s, KM.keys.find(k => k.slot === cursor).index);
   cursor = null;
   draw();
@@ -380,7 +386,7 @@ async function connect() {
 // Animation (working dots, blinking knob pick) and data refresh.
 setInterval(() => {
   tick++;
-  if (cursor !== null && Date.now() - cursorAt > 10000) cursor = null;
+  if (cursor !== null && (Date.now() - cursorAt > 10000 || (cursorSession() || {}).key !== cursorKey)) cursor = null;
   draw();
 }, 600);
 setInterval(refreshAndDraw, 1500);

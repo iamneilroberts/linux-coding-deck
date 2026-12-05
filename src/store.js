@@ -1,5 +1,5 @@
 // Builds the deck's session list from a backend snapshot { now, host, records, hooks }
-// (see backends/index.js): sticky slots, pages, hidden sessions, projects, who needs you.
+// (see backends/index.js): slots, pages, hidden sessions, projects, who needs you.
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadConfig, SLOTS_FILE } = require('./paths');
@@ -113,11 +113,12 @@ class Store {
     const sessions = new Map([...all].filter(([, s]) => !this.project || sameProject(s.root, this.project)));
     this.sessions = sessions;
 
-    // Sticky slots: a session keeps its key until it leaves; new ones take the first free slot.
-    let changed = false;
-    for (let i = 0; i < this.slots.length; i++) {
-      if (this.slots[i] && !sessions.has(this.slots[i])) { this.slots[i] = null; changed = true; }
-    }
+    // Slots keep their order. When a session leaves, the ones after it move up, so there are
+    // no gaps; new sessions go on the end.
+    const kept = this.slots.filter(k => k && sessions.has(k));
+    while (kept.length < this.slots.length) kept.push(null);
+    let changed = kept.some((k, i) => k !== this.slots[i]);
+    this.slots = kept;
     const placed = new Set(this.slots.filter(Boolean));
     const waiting = [...sessions.values()].filter(s => !placed.has(s.key)).sort((a, b) => b.lastActivity - a.lastActivity);
     for (const s of waiting) {
@@ -153,7 +154,7 @@ class Store {
     if (!s) return;
     this.hidden[key] = s.lastActivity;
     const i = this.slots.indexOf(key);
-    if (i !== -1) this.slots[i] = null;
+    if (i !== -1) { this.slots.splice(i, 1); this.slots.push(null); }
     this.save();
   }
 

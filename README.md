@@ -39,7 +39,7 @@ Actions fire on release. Holding a key for more than 0.7 s counts as a hold. Key
 | Handoff | [Handoff run](#the-handoff-key) | |
 | Voice (round) | Runs `voiceCmd` (does nothing without one) | |
 | Stop (round) | Esc | |
-| Knob | Turn: move a white ring across the filled slots (clears after 10 s). Press: jump to the ringed session | |
+| Knob | Turn: move a white ring across the filled slots (stops at the first and last; clears after 10 s). Press: jump to the ringed session | |
 
 The Model key shows the last model the deck asked for. Nothing can read the real model back.
 
@@ -183,7 +183,7 @@ Handoff folders searched: `handoffDirs`, `<git toplevel>/docs/summaries`, `<cwd>
 | `handoffDirs` | `[]` | Extra folders to search (`~` expanded) |
 | `windowHours` | `12` | Sessions with no event for this long are hidden |
 | `projectCount` | `5` | Recent projects the (non-default) Project key cycles |
-| `slotCount` | `12` | Sticky slots: 6 keys x 2 pages |
+| `slotCount` | `12` | Slots: 6 keys x 2 pages. Sessions keep their order; when one ends, the later ones move up |
 | `ctxWarn` / `ctxUrgent` / `ctxMax` | `300000` / `360000` / `400000` | Meter orange / red / full, in tokens |
 | `brightness` | `60` | Pad brightness, 0-100 |
 | `modeByte` | `0x33` | Byte sent with `MOD` at startup. JSON has no hex: write `51` |
