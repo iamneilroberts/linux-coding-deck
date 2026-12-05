@@ -13,10 +13,10 @@ const CONFIG_DIR = own || path.join(xdg('XDG_CONFIG_HOME', '.config'), 'coding-d
 const STATE_DIR = own || path.join(xdg('XDG_STATE_HOME', path.join('.local', 'state')), 'coding-deck');
 
 const DEFAULT_CONFIG = {
-  backend: 'auto',          // 'auto' | 'herdr' | 'tmux' | 'terminal'
+  backend: 'auto',          // 'auto' | 'herdr-app' | 'herdr' | 'tmux' | 'terminal'
   herdrSession: '',         // herdr: named session to use (--session); '' = the default one
   agentKind: 'claude',      // herdr: --kind for the New key
-  agentCmd: 'claude',       // tmux: command the New key runs in a new window
+  agentCmd: 'claude',       // tmux, herdr-app: command the New key runs in a new window or tab
   newSessionCmd: '',        // terminal: shell command for the New key, {cwd} = folder; '' = no New
   typer: 'auto',            // terminal: 'auto' | 'xdotool' | 'wtype' | 'ydotool' (keys into the focused window)
   voiceCmd: '',             // shell command the Voice button runs; '' = button off
